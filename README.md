@@ -200,7 +200,7 @@ The tests start an in-memory MongoDB (the first run downloads a MongoDB binary, 
 - The NGO feed hiding claimed and expired posts, and the case-insensitive city filter
 - Ten NGOs claiming the same post at once, with exactly one success and nine 409s
 - Claiming an expired post before the cron job has run (410)
-- Release, picked up and cancel, including attempts on someone else's post
+- Releasing a claim after its pickup window has ended (409, claim stays in place)
 - The expiry job changing only open posts that are past their window
 
 Manual checklist for the browser: both sign-up flows, client-side and server-side form errors, posting and cancelling food, claiming from two NGO accounts in two windows, releasing a claim, marking a pickup, logging out and restoring a session on refresh, and the layout at phone width.
@@ -266,6 +266,15 @@ I used the Code0 VS Code extension with Claude as the coding agent underneath it
    - Outcome: added the unclosed-claim issue to known limitations. Fixing it means deciding what counts as a no-show, since the NGO may have collected the food and the donor forgot to confirm.
 
    ![Code0 reviewing the controller](docs/code0/task4.png)
+
+   5. Testing the release rule after the pickup window
+   - What I asked: add a test that an NGO can't release its claim once the pickup window has ended. It should get 409, and the donation should stay claimed by that NGO.
+   - How it helped: it built the test by creating an already-claimed donation directly with `Donation.create`, with `pickupEnd` in the past, and explained where the 409 comes from in `releaseClaim`.
+   - What I checked myself: I traced its explanation through `releaseClaim` and it was right. Then I removed the `pickupEnd` condition from the release filter. The new test failed because the release went through, while the other 27 still passed, so this test is the only one covering that rule. I restored the filter and all 28 passed.
+   - Outcome: the test is in `server/tests/donations.test.js`.
+
+   ![Code0 writing the release test](docs/code0/task5.png)
+   ![The new test failing when the window check is removed](docs/code0/task5-check.png)
 
 ## Known limitations
 
