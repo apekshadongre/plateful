@@ -151,6 +151,27 @@ describe('claiming a donation', () => {
     expect(reclaim.status).toBe(200);
   });
 
+  it('does not let an NGO release a claim after the pickup window has ended', async () => {
+    const donor = await registerUser('donor');
+    const ngo = await registerUser('ngo');
+    const donation = await Donation.create({
+      ...donationPayload(),
+      donor: donor.user._id,
+      pickupStart: new Date(Date.now() - 3 * 3600e3),
+      pickupEnd: new Date(Date.now() - 1000),
+      status: 'claimed',
+      claimedBy: ngo.user._id,
+      claimedAt: new Date(Date.now() - 3600e3),
+    });
+
+    const res = await request(app).patch(`/api/donations/${donation._id}/release`).set(auth(ngo.token));
+    expect(res.status).toBe(409);
+
+    const stored = await Donation.findById(donation._id);
+    expect(stored.status).toBe('claimed');
+    expect(String(stored.claimedBy)).toBe(String(ngo.user._id));
+  });
+
   it('does not let one NGO release another NGO\'s claim', async () => {
     const donor = await registerUser('donor');
     const owner = await registerUser('ngo');
