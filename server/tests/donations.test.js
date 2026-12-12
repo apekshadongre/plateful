@@ -161,6 +161,14 @@ describe('claiming a donation', () => {
     const res = await request(app).patch(`/api/donations/${donation._id}/release`).set(auth(other.token));
     expect(res.status).toBe(404);
   });
+
+  it('does not let a donor claim a donation', async () => {
+    const donor = await registerUser('donor');
+    const donation = await createDonation(donor.token);
+
+    const res = await request(app).patch(`/api/donations/${donation._id}/claim`).set(auth(donor.token));
+    expect(res.status).toBe(403);
+  });
 });
 
 describe('donor actions', () => {
@@ -198,6 +206,15 @@ describe('donor actions', () => {
 
     const res = await request(app).patch(`/api/donations/${donation._id}/cancel`).set(auth(stranger.token));
     expect(res.status).toBe(404);
+  });
+
+  it('does not let an NGO cancel a donation', async () => {
+    const donor = await registerUser('donor');
+    const ngo = await registerUser('ngo');
+    const donation = await createDonation(donor.token);
+
+    const res = await request(app).patch(`/api/donations/${donation._id}/cancel`).set(auth(ngo.token));
+    expect(res.status).toBe(403);
   });
 });
 
