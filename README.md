@@ -1,0 +1,265 @@
+# Plateful
+
+Plateful connects places that end up with extra cooked food (restaurants, hostel messes, wedding caterers) with NGOs that can distribute it the same day.
+
+A donor posts what the food is, roughly how many people it feeds and a pickup window. NGOs in the city see the post and claim it. Two rules keep it reliable:
+
+- Only one NGO can get a post. If two NGOs press Claim at the same moment, exactly one succeeds and the other is told straight away. MongoDB enforces this with a single atomic update on the post.
+- Posts close on their own when the pickup window ends, so nobody travels for food that's no longer there.
+
+Built with MongoDB, Express, React and Node.js.
+
+## Features
+
+Donors (restaurants, messes, caterers)
+- Sign up and log in as a donor
+- Post surplus food with type (veg, non-veg, mixed), servings, address and a pickup window of up to 24 hours
+- Dashboard with counts (waiting for an NGO, awaiting pickup, meals handed over) and tabs by status
+- See which NGO claimed a post, with their contact number
+- Mark a claimed post as picked up, or cancel a post nobody has claimed yet
+
+NGOs
+- Sign up and log in as an NGO
+- Feed of open posts, soonest deadline first, filterable by city and food type, refreshing every 20 seconds
+- Claim a post in one click and get the donor's phone number immediately
+- "My pickups" page with upcoming pickups and history
+- Release a claim if plans change, which puts the post back in the feed for other NGOs
+
+Across the app
+- JWT authentication with hashed passwords, and role checks on every donation route
+- Validation on both sides: the React forms catch obvious mistakes, the API validates everything again and returns field-level errors
+- Consistent JSON error format and clear messages for every failure (409 when someone else claimed first, 410 when the window has ended, and so on)
+- Phone numbers are only shared between a donor and an NGO once a claim links them
+- Responsive layout that works on a phone
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Database | MongoDB (Atlas or local) with Mongoose 9 |
+| API | Node.js 20.19+, Express 5 |
+| Auth | jsonwebtoken, bcryptjs |
+| Validation | express-validator |
+| Security | helmet, cors, express-rate-limit on login and register |
+| Background job | node-cron |
+| Frontend | React 19, React Router 7, Axios, Vite |
+| Testing and linting | Jest, Supertest, mongodb-memory-server, ESLint |
+
+## Architecture
+
+```
+ React (Vite, :5173)
+   pages -> api/client.js (Axios, adds JWT, maps errors)
+        |
+        |  /api/*  (Vite proxies to :4000 in development)
+        v
+ Express API (:4000)
+   routes -> auth / role middleware -> validators -> controllers
+                                                     |
+   node-cron job (every minute) ----------------------+
+                                                     v
+                                          MongoDB: users, donations
+```
+
+```
+plateful/
+  server/
+    src/
+      config/        env loading, database connection
+      models/        User, Donation (schemas, indexes, JSON output)
+      validators/    express-validator rules per route
+      middleware/    requireAuth, requireRole, validate, error handler
+      controllers/   auth and donation logic
+      routes/        URL to controller wiring
+      jobs/          expiry job
+      app.js         Express app (no listen, so tests can import it)
+      server.js      connects to MongoDB, starts the job, listens
+    tests/           Jest + Supertest suites
+  client/
+    src/
+      api/           Axios instance and API calls
+      context/       AuthContext (current user, login, logout)
+      components/    Navbar, DonationCard, Field, Notice, ProtectedRoute, StatusBadge
+      pages/         Landing, Login, Register, DonorDashboard, NewDonation, NgoFeed, NgoClaims
+      utils/         date formatting, useNow hook
+  docs/screenshots/
+```
+
+### Data model
+
+`users`: name, email (unique), password (bcrypt hash, never returned), role (`donor` or `ngo`), organization, phone, city.
+
+`donations`: donor, title, description, foodType, servings, pickupAddress, city, pickupStart, pickupEnd, status, claimedBy, claimedAt, pickedUpAt.
+
+Status moves like this:
+
+```
+available --claim--> claimed --picked up--> picked_up
+    |   ^              |
+    |   +---release----+
+    +--cancel--> cancelled
+    +--window ends--> expired
+```
+
+Indexes: `{ status, pickupEnd }` for the NGO feed, `{ donor, createdAt }` for the donor dashboard, `{ claimedBy, claimedAt }` for an NGO's pickups.
+
+### How "first NGO wins" works
+
+The claim route does the check and the write in one MongoDB operation:
+
+```js
+Donation.findOneAndUpdate(
+  { _id: id, status: 'available', pickupEnd: { $gt: now } },
+  { $set: { status: 'claimed', claimedBy: ngoId, claimedAt: now } },
+  { returnDocument: 'after' }
+);
+```
+
+MongoDB applies a single-document update atomically. When ten requests arrive together, the first one changes the status to `claimed`. The other nine no longer match `status: 'available'`, get `null` back, and the API answers 409. The naive version (read the post, check the status in JavaScript, then save) has a gap between the read and the write where two requests can both see "available". There's a test that fires ten simultaneous claims and checks that exactly one succeeds.
+
+The same pattern guards release, cancel and picked-up, so for example a donor cancelling and an NGO claiming at the same moment can't both succeed.
+
+### How expiry works
+
+There are two layers:
+
+1. The claim filter includes `pickupEnd > now`, so an expired post can never be claimed, even for a second.
+2. A node-cron job runs every minute and sets `status: 'expired'` on open posts past their window. It also runs once at startup to catch anything that expired while the server was down. The API's JSON output also reports a stale open post as `expired` in case the job hasn't run yet.
+
+I considered a MongoDB TTL index but it deletes documents, which would wipe the donor's history and the "meals handed over" count. Changing the status keeps the record.
+
+## API
+
+All responses are JSON. Errors look like `{ "error": { "message": "...", "details": [{ "field": "...", "message": "..." }] } }`, where `details` only appears for validation errors.
+
+| Method | Route | Who | What it does |
+|---|---|---|---|
+| POST | `/api/auth/register` | public | Create account, returns `{ token, user }` |
+| POST | `/api/auth/login` | public | Log in, returns `{ token, user }` |
+| GET | `/api/auth/me` | logged in | Current user |
+| GET | `/api/donations/available?city=&foodType=` | NGO | Open, unexpired posts |
+| GET | `/api/donations/mine` | logged in | Donor: own posts. NGO: own claims |
+| POST | `/api/donations` | donor | Create a post |
+| PATCH | `/api/donations/:id/claim` | NGO | Atomic claim (409 taken, 410 expired) |
+| PATCH | `/api/donations/:id/release` | NGO who claimed | Give the post back |
+| PATCH | `/api/donations/:id/picked-up` | donor who posted | Close a claimed post |
+| PATCH | `/api/donations/:id/cancel` | donor who posted | Cancel an open post |
+| GET | `/api/health` | public | API and database status |
+
+## Setup
+
+You need Node.js 20.19 or newer (22 LTS recommended) and a MongoDB database. A free MongoDB Atlas cluster works, or a local `mongod`.
+
+```bash
+git clone https://github.com/apekshadongre/plateful.git
+cd plateful
+npm run install:all
+cp server/.env.example server/.env
+```
+
+Then open `server/.env` and set:
+
+- `MONGODB_URI`: your Atlas connection string (or `mongodb://127.0.0.1:27017/plateful`)
+- `JWT_SECRET`: any long random string, for example the output of `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`
+
+If you use Atlas, add your IP address under Network Access.
+
+## Running the app
+
+```bash
+npm run dev
+```
+
+This starts the API on http://localhost:4000 and the React app on http://localhost:5173. Open the React URL. To run them separately, use `npm run dev` inside `server/` and inside `client/`.
+
+To try the whole flow, register a donor in one browser and an NGO in a private window, post food as the donor and claim it as the NGO.
+
+The API uses port 4000 rather than 5000 because macOS uses 5000 for AirPlay Receiver. If you change `PORT`, change the proxy target in `client/vite.config.js` too.
+
+Production build of the frontend:
+
+```bash
+npm run build --prefix client
+```
+
+In production the frontend calls `/api` on its own domain. If the API lives elsewhere, set `VITE_API_URL` (for example `https://api.example.com/api`) before building, and set `CLIENT_ORIGIN` on the server to the frontend's URL for CORS.
+
+## Testing
+
+```bash
+npm test        # API tests
+npm run lint    # ESLint on server and client
+```
+
+The tests start an in-memory MongoDB (the first run downloads a MongoDB binary, which takes a minute), so they don't touch your real database. They cover:
+
+- Registration, duplicate emails, field-level validation errors, login with right and wrong passwords, and identical messages for "wrong password" and "unknown email"
+- Token checks: missing token, tampered token
+- Role checks: an NGO can't post food, a donor can't claim
+- Pickup window rules: end before start, window over 24 hours, zero servings
+- The NGO feed hiding claimed and expired posts, and the case-insensitive city filter
+- Ten NGOs claiming the same post at once, with exactly one success and nine 409s
+- Claiming an expired post before the cron job has run (410)
+- Release, picked up and cancel, including attempts on someone else's post
+- The expiry job changing only open posts that are past their window
+
+Manual checklist for the browser: both sign-up flows, client-side and server-side form errors, posting and cancelling food, claiming from two NGO accounts in two windows, releasing a claim, marking a pickup, logging out and restoring a session on refresh, and the layout at phone width.
+
+## Screenshots
+
+Landing page
+![Landing](docs/screenshots/landing.png)
+
+Donor dashboard
+![Donor dashboard](docs/screenshots/donor-dashboard.png)
+
+Posting food, with validation
+![Post food](docs/screenshots/post-food-validation.png)
+
+NGO feed
+![NGO feed](docs/screenshots/ngo-feed.png)
+
+What an NGO sees when another NGO claimed first
+![Claim conflict](docs/screenshots/ngo-claim-conflict.png)
+
+NGO pickups
+![NGO pickups](docs/screenshots/ngo-pickups.png)
+
+Test run (25 tests, including ten NGOs claiming the same post at once)
+![Tests passing](docs/screenshots/tests-passing.png)
+
+## AI development experience (Code0)
+
+<!-- TODO: fill this in from what you actually did in Code0, then delete this comment. -->
+
+I used the Code0 VS Code extension with [agent CLI you used] as the coding agent. [Two or three sentences in your own words: what Code0 was good at, where you had to correct it.]
+
+### Tasks where I used Code0
+
+1. [Task name]
+   - What I asked:
+   - How it helped:
+   - What I checked myself:
+   - Outcome:
+
+2. [Task name]
+   - What I asked:
+   - How it helped:
+   - What I checked myself:
+   - Outcome:
+
+3. [Task name]
+   - What I asked:
+   - How it helped:
+   - What I checked myself:
+   - Outcome:
+
+## Known limitations
+
+- The JWT is kept in localStorage. An httpOnly cookie would be safer against XSS; I kept the header approach to keep the API simple to test.
+- A post goes to one NGO as a whole. Splitting a large donation between several NGOs would need a separate claims collection.
+- There is no map or distance sorting. The feed filters by city name.
+- No real-time push. The NGO feed polls every 20 seconds and the donor dashboard every 30 seconds; WebSockets would make claims show up instantly.
+- The expiry job runs inside the API process. With several API instances each would run it. That's harmless because the update only touches expired posts, but a separate worker would be cleaner.
+- Food quality and safety can't be verified by the app. It relies on donors describing the food honestly.
+- No email verification or password reset.
