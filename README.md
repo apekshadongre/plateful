@@ -82,7 +82,9 @@ plateful/
       components/    Navbar, DonationCard, Field, Notice, ProtectedRoute, StatusBadge
       pages/         Landing, Login, Register, DonorDashboard, NewDonation, NgoFeed, NgoClaims
       utils/         date formatting, useNow hook
-  docs/screenshots/
+  docs/
+    screenshots/     app screenshots used below
+    code0/           screenshots from the Code0 tasks
 ```
 
 ### Data model
@@ -191,11 +193,13 @@ npm test        # API tests
 npm run lint    # ESLint on server and client
 ```
 
-The tests start an in-memory MongoDB (the first run downloads a MongoDB binary, which takes a minute), so they don't touch your real database. They cover:
+By default the tests start an in-memory MongoDB, so they don't touch your real database. The first run downloads a MongoDB binary, which can take a few minutes. To skip the download, set `MONGODB_TEST_URI` in `server/.env` to a separate database whose name contains `test` (for example `.../plateful_test` on the same Atlas cluster). Everything in that database is deleted between tests.
+
+The 28 tests cover:
 
 - Registration, duplicate emails, field-level validation errors, login with right and wrong passwords, and identical messages for "wrong password" and "unknown email"
 - Token checks: missing token, tampered token
-- Role checks: an NGO can't post food, a donor can't claim
+- Role checks: an NGO can't post or cancel food, a donor can't claim
 - Pickup window rules: end before start, window over 24 hours, zero servings
 - The NGO feed hiding claimed and expired posts, and the case-insensitive city filter
 - Ten NGOs claiming the same post at once, with exactly one success and nine 409s
@@ -204,6 +208,15 @@ The tests start an in-memory MongoDB (the first run downloads a MongoDB binary, 
 - The expiry job changing only open posts that are past their window
 
 Manual checklist for the browser: both sign-up flows, client-side and server-side form errors, posting and cancelling food, claiming from two NGO accounts in two windows, releasing a claim, marking a pickup, logging out and restoring a session on refresh, and the layout at phone width.
+
+## Bugs found and fixed during development
+
+- Port 5000 clashes with macOS AirPlay Receiver, so the API couldn't start on a Mac. The API now uses port 4000.
+- `server/.env` only loaded when the server was started from inside `server/`. It's now loaded by absolute path, so `npm run dev` from the root works.
+- If the API was unreachable when the page loaded, the app logged the user out. The saved session is now cleared only on a 401.
+- The "Posted" message on the donor dashboard came back on every refresh because it lived in router state. The state is now cleared after it's shown.
+- ESLint's React hooks rules flagged three pages that set state directly inside effects. Data loading now updates state only in promise callbacks.
+- On the first `npm test`, downloading the in-memory MongoDB took longer than Jest's 30-second hook timeout, so every test failed in setup. The setup timeout is now 5 minutes, and `MONGODB_TEST_URI` can point the tests at a separate database instead.
 
 ## Screenshots
 
@@ -225,7 +238,7 @@ What an NGO sees when another NGO claimed first
 NGO pickups
 ![NGO pickups](docs/screenshots/ngo-pickups.png)
 
-Test run (25 tests, including ten NGOs claiming the same post at once)
+Test run from the first build (25 tests, including ten NGOs claiming the same post at once). Code0 tasks 3 and 5 later added three more.
 ![Tests passing](docs/screenshots/tests-passing.png)
 
 ## AI development experience (Code0)
@@ -267,7 +280,7 @@ I used the Code0 VS Code extension with Claude as the coding agent underneath it
 
    ![Code0 reviewing the controller](docs/code0/task4.png)
 
-   5. Testing the release rule after the pickup window
+5. Testing the release rule after the pickup window
    - What I asked: add a test that an NGO can't release its claim once the pickup window has ended. It should get 409, and the donation should stay claimed by that NGO.
    - How it helped: it built the test by creating an already-claimed donation directly with `Donation.create`, with `pickupEnd` in the past, and explained where the 409 comes from in `releaseClaim`.
    - What I checked myself: I traced its explanation through `releaseClaim` and it was right. Then I removed the `pickupEnd` condition from the release filter. The new test failed because the release went through, while the other 27 still passed, so this test is the only one covering that rule. I restored the filter and all 28 passed.
