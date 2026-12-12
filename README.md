@@ -230,29 +230,42 @@ Test run (25 tests, including ten NGOs claiming the same post at once)
 
 ## AI development experience (Code0)
 
-<!-- TODO: fill this in from what you actually did in Code0, then delete this comment. -->
-
-I used the Code0 VS Code extension with [agent CLI you used] as the coding agent. [Two or three sentences in your own words: what Code0 was good at, where you had to correct it.]
+I used the Code0 VS Code extension with Claude as the coding agent underneath it. It was most useful for tracing a feature across the frontend and backend and for explaining test failures. I checked its answers against the code before relying on them, and a few times it was wrong or overstated something. I also used Claude separately to help scaffold the first version of the app.
 
 ### Tasks where I used Code0
 
-1. [Task name]
-   - What I asked:
-   - How it helped:
-   - What I checked myself:
-   - Outcome:
+1. Understanding the claim flow
+   - What I asked: how claiming a donation works, from the Claim button in `NgoFeed.jsx` to the database, and what stops two NGOs from getting the same post.
+   - How it helped: it traced the request from the React handler through the API client, route and controller to the single `findOneAndUpdate` whose filter includes `status: 'available'`.
+   - What I checked myself: I read `claimDonation` and confirmed the flow. Code0 said the `{ status, pickupEnd }` index speeds up the claim lookup. That's wrong: the claim filters by `_id`, so it uses the default `_id` index. The compound index is there for the NGO feed query in `listAvailable`.
+   - Outcome: no code change.
 
-2. [Task name]
-   - What I asked:
-   - How it helped:
-   - What I checked myself:
-   - Outcome:
+   ![Code0 explaining the claim flow](docs/code0/task1.png)
 
-3. [Task name]
-   - What I asked:
-   - How it helped:
-   - What I checked myself:
-   - Outcome:
+2. Debugging the race condition
+   - What I asked: I replaced the atomic update with `findById`, a status check and `save()`, with a 50 ms delay in between, ran the tests, and gave Code0 the four failures.
+   - How it helped: it explained that the read and the write were now separate database calls, so all ten concurrent requests read "available" before any of them wrote. 8 of 10 NGOs got a 200 for the same post. It also explained the other three failures: the missing `populate`, the dropped `pickupEnd` check, and 404 and 409 collapsing into one branch.
+   - What I checked myself: I matched each failure to the line that caused it. Code0 said a transaction was the only alternative to `findOneAndUpdate`. Mongoose's optimistic concurrency would also reject the stale `save()`. I kept `findOneAndUpdate` because it's one query with no retry logic.
+   - Outcome: restored the original code and all 25 tests passed again.
+
+   ![Code0 explaining the race condition](docs/code0/task2.png)
+   ![Code0's summary of the four failures](docs/code0/task2-summary.png)
+
+3. Writing role tests
+   - What I asked: add tests where a donor tries to claim a donation and an NGO tries to cancel one, both expecting 403.
+   - How it helped: it added two tests in the same style as the existing ones, one in the claiming section and one in the donor actions section.
+   - What I checked myself: the suite passed with 27 tests. Then I removed `ngoOnly` from the claim route to make sure the donor test fails without it, and put it back.
+   - Outcome: both tests are in `server/tests/donations.test.js`.
+
+   ![Code0 adding the role tests](docs/code0/task3.png)
+
+4. Reviewing the donation controller
+   - What I asked: review `donationController.js` for edge cases, without changing any code.
+   - How it helped: it listed six issues.
+   - What I checked myself: I accepted that claimed posts never close if the NGO doesn't turn up and the donor never confirms, because the expiry job only touches open posts. I rejected its point that a donor could see an "open" post they can't cancel: the model's `toJSON` already reports an open post past its window as `expired`, and the dashboard only shows Cancel for open posts. I also left the generic "no longer available" message as it is, since an NGO doesn't need to know whether a post was cancelled or picked up.
+   - Outcome: added the unclosed-claim issue to known limitations. Fixing it means deciding what counts as a no-show, since the NGO may have collected the food and the donor forgot to confirm.
+
+   ![Code0 reviewing the controller](docs/code0/task4.png)
 
 ## Known limitations
 
@@ -263,3 +276,4 @@ I used the Code0 VS Code extension with [agent CLI you used] as the coding agent
 - The expiry job runs inside the API process. With several API instances each would run it. That's harmless because the update only touches expired posts, but a separate worker would be cleaner.
 - Food quality and safety can't be verified by the app. It relies on donors describing the food honestly.
 - No email verification or password reset.
+- A claimed post stays "claimed" after its window if the NGO doesn't turn up and the donor never confirms. The expiry job only closes open posts. A fix would mark such claims as no-shows a few hours after the window ends.
